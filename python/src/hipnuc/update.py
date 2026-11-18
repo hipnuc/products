@@ -545,8 +545,12 @@ def _drain_can(bus: can.BusABC) -> None:
         raise TransportError(f"CAN firmware update failed: {error}") from error
 
 
-def _sdo_write(bus: can.BusABC, node_id: int, subindex: int, timeout: float = 0.1) -> None:
-    request = bytes((0x23, 0x51, 0x1F, subindex, 0, 0, 0, 0))
+# Wakes a cold-started bootloader, which listens only and answers nothing else.
+_COLD = b"COLD"
+
+
+def _sdo_write(bus: can.BusABC, node_id: int, subindex: int, timeout: float = 0.1, value: bytes = bytes(4)) -> None:
+    request = bytes((0x23, 0x51, 0x1F, subindex)) + value
     reply = _can_exchange(bus, node_id, request, timeout)
     if reply[:4] != b"\x60" + request[1:4]:
         raise VerificationError("CAN bootloader index or subindex echo mismatch")
@@ -572,6 +576,8 @@ def _catch_can_bootloader(bus: can.BusABC, node_id: int, wait: float) -> None:
 
     While the device is off nothing acknowledges the frames, so a full transmit
     queue is expected; the queued requests reach the bootloader once it starts.
+    A bootloader that starts cold only listens until a :06 carrying "COLD"; older
+    bootloaders ignore the value, so every one is caught by the same frame.
     """
     if not wait:
         raise ResponseTimeout(f"CAN node {node_id} answered neither as application nor bootloader")
@@ -584,7 +590,7 @@ def _catch_can_bootloader(bus: can.BusABC, node_id: int, wait: float) -> None:
     last = None
     while time.monotonic() < deadline:
         try:
-            _sdo_write(bus, node_id, 6, timeout=0.05)
+            _sdo_write(bus, node_id, 6, timeout=0.05, value=_COLD)
             _logger.info("Found the CAN bootloader at node %d", node_id)
             return
         except ResponseTimeout:
@@ -627,6 +633,13 @@ def update_can(
     from .can import read_info, wait_for_node
 
     image = load_image(image_path)
+    # A bootloader that starts cold only listens, so nothing acknowledges the
+    # first frame and it is resent ahead of every later one: make it the :06
+    # that wakes such a bootloader. An application just acknowledges it.
+    try:
+        _sdo_write(bus, node_id, 6, value=_COLD)
+    except (TransportError, DeviceError):
+        pass  # No reply or a refusal; the flow below decides.
     try:
         previous = read_info(bus, node_id, timeout=1.0).firmware_version
     except (ResponseTimeout, DeviceError, ValueError):
