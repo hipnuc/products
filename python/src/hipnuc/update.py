@@ -549,7 +549,9 @@ def _drain_can(bus: can.BusABC) -> None:
 _COLD = b"COLD"
 
 
-def _sdo_write(bus: can.BusABC, node_id: int, subindex: int, timeout: float = 0.1, value: bytes = bytes(4)) -> None:
+def _sdo_write(
+    bus: can.BusABC, node_id: int, subindex: int, timeout: float = 0.1, value: bytes = bytes(4)
+) -> None:
     request = bytes((0x23, 0x51, 0x1F, subindex)) + value
     reply = _can_exchange(bus, node_id, request, timeout)
     if reply[:4] != b"\x60" + request[1:4]:
